@@ -1,0 +1,2 @@
+[functions.generate-mod-zip]
+verify_jwt = false

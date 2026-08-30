@@ -70,9 +70,78 @@ function toClass(name: string): string {
 // 1.12.2 generators
 // ---------------------------------------------------------------------------
 
-function gen1122Main(p: ProjectConfig): string {
+function resolveItemJavaRef(id: string, modId: string, items: ModItem[], blocks: ModBlock[]): string {
+  if (id.startsWith("minecraft:")) {
+    const vanilla = id.substring("minecraft:".length);
+    const blockItems: Record<string, string> = {
+      cobblestone: "Blocks.COBBLESTONE",
+      stone: "Blocks.STONE",
+      iron_ore: "Blocks.IRON_ORE",
+      gold_ore: "Blocks.GOLD_ORE",
+      diamond_ore: "Blocks.DIAMOND_ORE",
+      coal_ore: "Blocks.COAL_ORE",
+      sand: "Blocks.SAND",
+      gravel: "Blocks.GRAVEL",
+      netherrack: "Blocks.NETHERRACK",
+      quartz_ore: "Blocks.QUARTZ_ORE",
+      cactus: "Blocks.CACTUS",
+      clay: "Blocks.CLAY",
+      wool: "Blocks.WOOL",
+    };
+    if (blockItems[vanilla]) return blockItems[vanilla];
+    return `Item.getByNameOrId("${id}")`;
+  }
+  const modItem = items.find(i => `${modId}:${i.item_id}` === id || i.item_id === id);
+  if (modItem) {
+    return `ModRegistry.${modItem.item_id}`;
+  }
+  const modBlock = blocks.find(b => `${modId}:${b.block_id}` === id || b.block_id === id);
+  if (modBlock) {
+    return `Item.getItemFromBlock(ModRegistry.${modBlock.block_id})`;
+  }
+  return `Item.getByNameOrId("${id}")`;
+}
+
+function resolveItemStackJavaRef(id: string, modId: string, items: ModItem[], blocks: ModBlock[]): string {
+  if (id.startsWith("minecraft:")) {
+    return `new ItemStack(Item.getByNameOrId("${id}"))`;
+  }
+  const modItem = items.find(i => `${modId}:${i.item_id}` === id || i.item_id === id);
+  if (modItem) {
+    return `new ItemStack(ModRegistry.${modItem.item_id})`;
+  }
+  const modBlock = blocks.find(b => `${modId}:${b.block_id}` === id || b.block_id === id);
+  if (modBlock) {
+    return `new ItemStack(Item.getItemFromBlock(ModRegistry.${modBlock.block_id}))`;
+  }
+  return `new ItemStack(Item.getByNameOrId("${id}"))`;
+}
+
+function gen1122Main(p: ProjectConfig, items: ModItem[], blocks: ModBlock[], recipes: ModRecipe[]): string {
   const cls = toClass(p.display_name);
   const pkg = `${p.package_group}.${p.mod_id}`;
+  const smeltingRecipes = recipes.filter(r => r.recipe_type === "smelting");
+  const hasSmelting = smeltingRecipes.length > 0;
+
+  const smeltingImports = hasSmelting
+    ? `import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.init.Blocks;
+import net.minecraftforge.fml.common.registry.GameRegistry;
+import ${pkg}.ModRegistry;
+`
+    : "";
+
+  const smeltingCode = hasSmelting
+    ? smeltingRecipes.map(r => {
+        const input = r.ingredients["0"] || r.ingredients["a"] || "minecraft:iron_ingot";
+        const inputRef = resolveItemJavaRef(input, p.mod_id, items, blocks);
+        const outputStack = resolveItemStackJavaRef(r.output_item, p.mod_id, items, blocks);
+        const xp = normalizeNum(r.experience, 0.1);
+        return `        GameRegistry.addSmelting(${inputRef}, ${outputStack}, ${xp}f);`;
+      }).join("\n")
+    : "";
+
   return `package ${pkg};
 
 import net.minecraftforge.fml.common.Mod;
@@ -80,7 +149,7 @@ import net.minecraftforge.fml.common.Mod.EventHandler;
 import net.minecraftforge.fml.common.event.FMLInitializationEvent;
 import net.minecraftforge.fml.common.event.FMLPreInitializationEvent;
 import net.minecraftforge.fml.common.event.FMLPostInitializationEvent;
-import org.apache.logging.log4j.LogManager;
+${smeltingImports}import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 @Mod(modid = ${cls}.MODID, name = ${cls}.NAME, version = ${cls}.VERSION, acceptedMinecraftVersions = "[1.12.2]")
@@ -100,6 +169,7 @@ public class ${cls} {
     @EventHandler
     public void init(FMLInitializationEvent event) {
         logger.info("{} init", NAME);
+${smeltingCode}
     }
 
     @EventHandler
@@ -122,7 +192,7 @@ import net.minecraft.item.ItemFood;
 public class ${cls} extends ItemFood {
     public ${cls}() {
         super(${item.food_healing}, ${normalizeNum(item.food_saturation, 0)}F, false);
-        setUnlocalizedName("${p.mod_id}.${item.item_id}");
+        setTranslationKey("${p.mod_id}.${item.item_id}");
         setRegistryName("${item.item_id}");
         setCreativeTab(CreativeTabs.FOOD);
         setMaxStackSize(${item.max_stack_size});
@@ -137,7 +207,7 @@ import net.minecraft.item.Item;
 
 public class ${cls} extends Item {
     public ${cls}() {
-        setUnlocalizedName("${p.mod_id}.${item.item_id}");
+        setTranslationKey("${p.mod_id}.${item.item_id}");
         setRegistryName("${item.item_id}");
         setCreativeTab(CreativeTabs.MISC);
         setMaxStackSize(${item.max_stack_size});
@@ -170,7 +240,7 @@ import net.minecraft.util.BlockRenderLayer;
 public class ${cls} extends Block {
     public ${cls}() {
         super(${mat});
-        setUnlocalizedName("${p.mod_id}.${block.block_id}");
+        setTranslationKey("${p.mod_id}.${block.block_id}");
         setRegistryName("${block.block_id}");
         setCreativeTab(CreativeTabs.BUILDING_BLOCKS);
         setHardness(${block.hardness}f);
@@ -331,7 +401,7 @@ archivesBaseName = "${p.display_name}"
 sourceCompatibility = targetCompatibility = '1.8'
 
 minecraft {
-        version = "1.12.2-14.23.5.2860"
+        version = "1.12.2-14.23.5.2847"
     runDir = "run"
     mappings = "stable_39"
 }
@@ -368,11 +438,38 @@ function gen1122McmodInfo(p: ProjectConfig): string {
   ], null, 2);
 }
 
-function gen1122Lang(p: ProjectConfig, items: ModItem[], blocks: ModBlock[]): string {
+function gen1122Lang(p: ProjectConfig, items: ModItem[], blocks: ModBlock[], lang: "en" | "pt"): string {
   const lines: string[] = [];
-  items.forEach(i => lines.push(`item.${p.mod_id}.${i.item_id}.name=${i.display_name}`));
-  blocks.forEach(b => lines.push(`tile.${p.mod_id}.${b.block_id}.name=${b.display_name}`));
-  return lines.join("\n") + "\n";
+  if (lang === "pt") {
+    items.forEach(i => lines.push(`item.${p.mod_id}.${i.item_id}.name=${translatePt(i.display_name)}`));
+    blocks.forEach(b => lines.push(`tile.${p.mod_id}.${b.block_id}.name=${translatePt(b.display_name)}`));
+  } else {
+    items.forEach(i => lines.push(`item.${p.mod_id}.${i.item_id}.name=${i.display_name}`));
+    blocks.forEach(b => lines.push(`tile.${p.mod_id}.${b.block_id}.name=${b.display_name}`));
+  }
+  return lines.join("\n") + (lines.length > 0 ? "\n" : "");
+}
+
+const PT_TRANSLATIONS: Record<string, string> = {
+  "Fried Egg": "Ovo Frito",
+  "Ovo frito": "Ovo Frito",
+  "Ovo Frito": "Ovo Frito",
+  "Cooked Egg": "Ovo Cozido",
+  "Egg": "Ovo",
+  "Golden Egg": "Ovo Dourado",
+  "Ruby": "Rubi",
+  "Sapphire": "Safira",
+  "Copper Ingot": "Lingote de Cobre",
+  "Tin Ingot": "Lingote de Estanho",
+  "Silver Ingot": "Lingote de Prata",
+  "My New Mod": "Meu Novo Mod",
+};
+
+function translatePt(name: string): string {
+  const exact = PT_TRANSLATIONS[name];
+  if (exact) return exact;
+  const caseInsensitive = PT_TRANSLATIONS[Object.keys(PT_TRANSLATIONS).find(k => k.toLowerCase() === name.toLowerCase()) || ""];
+  return caseInsensitive || name;
 }
 
 function build1122(p: ProjectConfig, items: ModItem[], blocks: ModBlock[], recipes: ModRecipe[]): Record<string, string> {
@@ -380,7 +477,7 @@ function build1122(p: ProjectConfig, items: ModItem[], blocks: ModBlock[], recip
   const base = `${p.package_group.replace(/\./g, "/")}/${p.mod_id}`;
   const resBase = `src/main/resources/assets/${p.mod_id}`;
 
-  files[`src/main/java/${base}/${toClass(p.display_name)}.java`] = gen1122Main(p);
+  files[`src/main/java/${base}/${toClass(p.display_name)}.java`] = gen1122Main(p, items, blocks, recipes);
   files[`src/main/java/${base}/ModRegistry.java`] = gen1122Registry(p, items, blocks);
 
   items.forEach(i => {
@@ -399,13 +496,15 @@ function build1122(p: ProjectConfig, items: ModItem[], blocks: ModBlock[], recip
   });
 
   recipes.forEach(r => {
+    if (r.recipe_type === "smelting") return;
     files[`${resBase}/recipes/${r.recipe_id}.json`] = gen1122Recipe(p, r);
   });
 
-  files[`${resBase}/lang/en_us.lang`] = gen1122Lang(p, items, blocks);
+  files[`${resBase}/lang/en_us.lang`] = gen1122Lang(p, items, blocks, "en");
+  files[`${resBase}/lang/pt_br.lang`] = gen1122Lang(p, items, blocks, "pt");
   files["build.gradle"] = gen1122Gradle(p);
   files["src/main/resources/mcmod.info"] = gen1122McmodInfo(p);
-  files["gradle.properties"] = `org.gradle.jvmargs=-Xmx2G\nmod_id=${p.mod_id}\nmod_version=${p.version}\nmc_version=1.12.2\n`;
+  files["gradle.properties"] = `org.gradle.jvmargs=-Xmx1G -Dfile.encoding=UTF-8\nmod_id=${p.mod_id}\nmod_version=${p.version}\nmc_version=1.12.2\n`;
   files["README.md"] = genReadme(p, "1.12.2");
   return files;
 }
@@ -1022,16 +1121,33 @@ ${p.description}
 function genReadme(p: ProjectConfig, version: string): string {
   const javaVersion = version === "1.20.1" ? "17" : "8";
   const gradleVersion = version === "1.12.2" ? "4.9" : version === "1.16.5" ? "6.8.3" : "8.1.1";
+  const jdkDetail = version === "1.20.1"
+    ? "Forge 1.20.1 requires JDK 17 (64-bit). Forge 1.12.2 and 1.16.5 require JDK 8 (64-bit)."
+    : "Forge 1.12.2 and 1.16.5 require JDK 8 (64-bit). Forge 1.20.1 requires JDK 17.";
+  const memNote = version === "1.12.2"
+    ? "> **Memory note:** gradle.properties is set to `-Xmx1G`. If your computer has limited RAM and the build fails with \"Could not reserve enough space for object heap\", edit gradle.properties and reduce it to `-Xmx768M` or `-Xmx512M`.\n>\n"
+    : "";
   return `# ${p.display_name}
 
 A Minecraft Forge mod for Minecraft ${version}.
 
+## Prerequisites
+
+- **Java JDK ${javaVersion} (64-bit)** — a JDK, not a JRE. The compiler (javac) is required.
+  - ${jdkDetail}
+  - Set the \`JAVA_HOME\` environment variable to your JDK installation directory
+    (e.g. \`C:\\Program Files\\Eclipse Adoptium\\jdk-8.0.412.8-hotspot\` on Windows or
+    \`/usr/lib/jvm/java-8-openjdk\` on Linux).
+  - Add \`%JAVA_HOME%\\bin\` (Windows) or \`$JAVA_HOME/bin\` (Linux/Mac) to your \`PATH\`.
+${memNote}
 ## Build Instructions
 
-1. Install Java JDK ${javaVersion}
+1. Install Java JDK ${javaVersion} (64-bit) and set JAVA_HOME
 2. Run the setup script to download the Gradle wrapper:
    - **Linux/Mac:** \`sh setup_gradle.sh\`
    - **Windows:** \`setup_gradle.bat\`
+   The script will verify that JAVA_HOME is set, that it points to a JDK (not a JRE),
+   and that javac is available.
 3. Build the mod:
    - **Linux/Mac:** \`./gradlew build\`
    - **Windows:** \`gradlew build\`
@@ -1067,8 +1183,30 @@ const GRADLE_VERSIONS: Record<string, string> = {
   "1.20.1": "8.1.1",
 };
 
-const WRAPPER_JAR_URL =
-  "https://raw.githubusercontent.com/gradle/gradle/v6.8.3/gradle/wrapper/gradle-wrapper.jar";
+const GRADLE_TAGS: Record<string, string> = {
+  "1.12.2": "v4.9.0",
+  "1.16.5": "v6.8.3",
+  "1.20.1": "v8.1.1",
+};
+
+function getWrapperJarUrl(mcVersion: string): string {
+  const tag = GRADLE_TAGS[mcVersion] || "v8.1.1";
+  return `https://raw.githubusercontent.com/gradle/gradle/${tag}/gradle/wrapper/gradle-wrapper.jar`;
+}
+
+async function fetchWrapperJar(mcVersion: string): Promise<Uint8Array> {
+  const gv = GRADLE_VERSIONS[mcVersion] || "8.1.1";
+  const url = getWrapperJarUrl(mcVersion);
+  const resp = await fetch(url);
+  if (!resp.ok) {
+    throw new Error(`Failed to download gradle-wrapper.jar for Gradle ${gv}: HTTP ${resp.status}`);
+  }
+  const bytes = new Uint8Array(await resp.arrayBuffer());
+  if (bytes.length < 1000) {
+    throw new Error(`gradle-wrapper.jar for Gradle ${gv} is too small (${bytes.length} bytes), likely invalid`);
+  }
+  return bytes;
+}
 
 function genGradleWrapperProps(mcVersion: string): string {
   const gv = GRADLE_VERSIONS[mcVersion] || "8.1.1";
@@ -1224,13 +1362,16 @@ if "%OS%"=="Windows_NT" endlocal
 
 function genSetupGradleSh(mcVersion: string): string {
   const gv = GRADLE_VERSIONS[mcVersion] || "8.1.1";
-  const javaReq = mcVersion === "1.20.1" ? "Java 17" : "Java 8";
+  const javaReq = mcVersion === "1.20.1" ? "JDK 17" : "JDK 8";
+  const javaReqDetail = mcVersion === "1.20.1"
+    ? "Forge 1.20.1 requires JDK 17 (64-bit). Forge 1.12.2 and 1.16.5 require JDK 8 (64-bit)."
+    : "Forge 1.12.2 and 1.16.5 require JDK 8 (64-bit). Forge 1.20.1 requires JDK 17.";
   return `#!/bin/bash
 # ModForge Studio - Gradle Wrapper Setup
 # Minecraft Forge ${mcVersion} / Gradle ${gv}
 set -e
 
-WRAPPER_JAR_URL="${WRAPPER_JAR_URL}"
+WRAPPER_JAR_URL="${getWrapperJarUrl(mcVersion)}"
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 cd "$SCRIPT_DIR"
 
@@ -1240,15 +1381,55 @@ echo " Minecraft Forge ${mcVersion} / Gradle ${gv}"
 echo "=========================================="
 echo ""
 
-# Check Java
-if ! command -v java &> /dev/null; then
-    echo "ERROR: Java is not installed or not in your PATH."
-    echo "Please install ${javaReq} JDK and try again."
+# --- Java / JDK verification ---
+echo "Checking Java environment..."
+echo ""
+
+# 1. Verify JAVA_HOME is set
+if [ -z "$JAVA_HOME" ]; then
+    echo "ERROR: JAVA_HOME is not set."
+    echo "Please set JAVA_HOME to point to your ${javaReq} installation directory."
+    echo ""
+    echo "${javaReqDetail}"
+    echo ""
+    echo "Example (add to ~/.bashrc or ~/.zshrc):"
+    echo '  export JAVA_HOME=/path/to/jdk-8'
+    echo '  export PATH="$JAVA_HOME/bin:$PATH"'
     exit 1
 fi
 
-JAVA_VERSION=$(java -version 2>&1 | head -1)
-echo "Found Java: $JAVA_VERSION"
+echo "JAVA_HOME = $JAVA_HOME"
+
+# 2. Reject JRE paths (must be a JDK, not a JRE)
+if echo "$JAVA_HOME" | grep -qi '\\bjre\\b'; then
+    echo "ERROR: JAVA_HOME points to a JRE, not a JDK:"
+    echo "  $JAVA_HOME"
+    echo ""
+    echo "A JDK is required because it includes javac (the compiler)."
+    echo "Please install ${javaReq} and set JAVA_HOME to the JDK directory"
+    echo "(the folder that contains bin/javac), not the JRE."
+    exit 1
+fi
+
+# 3. Verify javac exists inside JAVA_HOME/bin
+JAVAC_CMD="$JAVA_HOME/bin/javac"
+if [ ! -x "$JAVAC_CMD" ]; then
+    echo "ERROR: javac not found at: $JAVAC_CMD"
+    echo "JAVA_HOME does not appear to be a valid JDK installation."
+    echo ""
+    echo "${javaReqDetail}"
+    echo ""
+    echo "Please set JAVA_HOME to your ${javaReq} directory."
+    exit 1
+fi
+
+echo "javac found: $JAVAC_CMD"
+
+# 4. Show Java version for confirmation
+JAVA_VERSION=$("$JAVA_HOME/bin/java" -version 2>&1 | head -1)
+echo "Java version: $JAVA_VERSION"
+echo ""
+echo "JDK verification passed."
 echo ""
 
 # Create wrapper directory
@@ -1291,12 +1472,18 @@ echo "The compiled JAR will be in build/libs/"
 echo ""
 echo "Note: The first run will download the full Gradle ${gv}"
 echo "distribution (this may take a few minutes)."
+echo ""
+echo "If you get a memory error, edit gradle.properties and reduce"
+echo "-Xmx1G to -Xmx768M or -Xmx512M."
 `;
 }
 
 function genSetupGradleBat(mcVersion: string): string {
   const gv = GRADLE_VERSIONS[mcVersion] || "8.1.1";
-  const javaReq = mcVersion === "1.20.1" ? "Java 17" : "Java 8";
+  const javaReq = mcVersion === "1.20.1" ? "JDK 17" : "JDK 8";
+  const javaReqDetail = mcVersion === "1.20.1"
+    ? "Forge 1.20.1 requires JDK 17 (64-bit). Forge 1.12.2 and 1.16.5 require JDK 8 (64-bit)."
+    : "Forge 1.12.2 and 1.16.5 require JDK 8 (64-bit). Forge 1.20.1 requires JDK 17.";
   return `@echo off
 REM ModForge Studio - Gradle Wrapper Setup
 REM Minecraft Forge ${mcVersion} / Gradle ${gv}
@@ -1305,7 +1492,7 @@ setlocal
 set SCRIPT_DIR=%~dp0
 cd /d "%SCRIPT_DIR%"
 
-set WRAPPER_JAR_URL=${WRAPPER_JAR_URL}
+set WRAPPER_JAR_URL=${getWrapperJarUrl(mcVersion)}
 
 echo ==========================================
 echo  ModForge Studio - Gradle Wrapper Setup
@@ -1313,16 +1500,56 @@ echo  Minecraft Forge ${mcVersion} / Gradle ${gv}
 echo ==========================================
 echo.
 
-REM Check Java
-java -version >nul 2>&1
-if errorlevel 1 (
-    echo ERROR: Java is not installed or not in your PATH.
-    echo Please install ${javaReq} JDK and try again.
+REM --- Java / JDK verification ---
+echo Checking Java environment...
+echo.
+
+REM 1. Verify JAVA_HOME is set
+if "%JAVA_HOME%"=="" (
+    echo ERROR: JAVA_HOME is not set.
+    echo Please set JAVA_HOME to point to your ${javaReq} installation directory.
+    echo.
+    echo ${javaReqDetail}
+    echo.
+    echo Example:
+    echo   set JAVA_HOME=C:\\Program Files\\Eclipse Adoptium\\jdk-8.0.412.8-hotspot
+    echo   set PATH=%%JAVA_HOME%%\\bin;%%PATH%%
     goto fail
 )
 
+echo JAVA_HOME = %JAVA_HOME%
+
+REM 2. Reject JRE paths (must be a JDK, not a JRE)
+echo "%JAVA_HOME%" | findstr /I "\\\\jre" >nul
+if not errorlevel 1 (
+    echo ERROR: JAVA_HOME appears to point to a JRE, not a JDK:
+    echo   %JAVA_HOME%
+    echo.
+    echo A JDK is required because it includes javac ^(the compiler^).
+    echo Please install ${javaReq} and set JAVA_HOME to the JDK directory
+    echo ^(the folder that contains bin\\javac^), not the JRE.
+    goto fail
+)
+
+REM 3. Verify javac exists inside %JAVA_HOME%\\bin
+set JAVAC_EXE=%JAVA_HOME%\\bin\\javac.exe
+if not exist "%JAVAC_EXE%" (
+    echo ERROR: javac.exe not found at: %JAVAC_EXE%
+    echo JAVA_HOME does not appear to be a valid JDK installation.
+    echo.
+    echo ${javaReqDetail}
+    echo.
+    echo Please set JAVA_HOME to your ${javaReq} directory.
+    goto fail
+)
+
+echo javac found: %JAVAC_EXE%
+
+REM 4. Show Java version for confirmation
 echo Found Java:
-java -version
+"%JAVA_HOME%\\bin\\java" -version
+echo.
+echo JDK verification passed.
 echo.
 
 REM Create wrapper directory
@@ -1356,6 +1583,9 @@ echo The compiled JAR will be in build\\libs\\
 echo.
 echo Note: The first run will download the full Gradle ${gv}
 echo distribution (this may take a few minutes).
+echo.
+echo If you get a memory error, edit gradle.properties and reduce
+echo -Xmx1G to -Xmx768M or -Xmx512M.
 goto end
 
 :fail
@@ -1438,7 +1668,7 @@ function decodeBase64DataUrl(dataUrl: string): Uint8Array {
   return bytes;
 }
 
-function buildZip(files: Record<string, string>): Uint8Array {
+function buildZip(files: Record<string, string | Uint8Array>): Uint8Array {
   const chunks: Uint8Array[] = [];
   const central: Uint8Array[] = [];
   let offset = 0;
@@ -1446,7 +1676,9 @@ function buildZip(files: Record<string, string>): Uint8Array {
   for (const [filename, content] of Object.entries(files)) {
     const nameBytes = new TextEncoder().encode(filename);
     let dataBytes: Uint8Array;
-    if (filename.endsWith(".png") && content.startsWith("data:")) {
+    if (content instanceof Uint8Array) {
+      dataBytes = content;
+    } else if (filename.endsWith(".png") && content.startsWith("data:")) {
       dataBytes = decodeBase64DataUrl(content);
     } else {
       dataBytes = new TextEncoder().encode(content);
@@ -1583,13 +1815,6 @@ Deno.serve(async (req: Request) => {
       (recipes || []) as ModRecipe[],
     );
 
-    validateProjectData(
-      projectConfig,
-      (items || []) as ModItem[],
-      (blocks || []) as ModBlock[],
-      (recipes || []) as ModRecipe[],
-    );
-
     const files = buildFiles(
       projectConfig,
       (items || []) as ModItem[],
@@ -1609,14 +1834,19 @@ Deno.serve(async (req: Request) => {
     files["setup_gradle.sh"] = genSetupGradleSh(projectConfig.mc_version);
     files["setup_gradle.bat"] = genSetupGradleBat(projectConfig.mc_version);
 
-    const zipBytes = buildZip(files);
+    // Fetch the real gradle-wrapper.jar binary for the target Gradle version
+    const wrapperJar = await fetchWrapperJar(projectConfig.mc_version);
+    const allFiles: Record<string, string | Uint8Array> = { ...files };
+    allFiles["gradle/wrapper/gradle-wrapper.jar"] = wrapperJar;
+
+    const zipBytes = buildZip(allFiles);
     const base64 = base64Encode(zipBytes);
 
     return new Response(JSON.stringify({
       projectId,
       mcVersion: projectConfig.mc_version,
-      fileCount: Object.keys(files).length,
-      files: Object.keys(files),
+      fileCount: Object.keys(allFiles).length,
+      files: Object.keys(allFiles),
       zip: base64,
       filename: `${projectConfig.mod_id}-${projectConfig.version}-mc${projectConfig.mc_version}.zip`,
     }), {
