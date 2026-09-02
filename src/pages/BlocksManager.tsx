@@ -1,9 +1,18 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import type { Project, ModBlock } from "@/lib/supabase";
 import { supabase, MATERIALS, HARVEST_TOOLS } from "@/lib/supabase";
 import { PageHeader } from "@/components/PageHeader";
 import { Field, TextInput, NumberInput, Select, Toggle } from "@/components/FormControls";
-import { Boxes, Plus, Trash2, Edit3, X, Search } from "lucide-react";
+import { Boxes, Plus, Trash2, Edit3, X, Search, Upload } from "lucide-react";
+
+function readFileAsDataURL(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
 
 interface BlocksManagerProps {
   project: Project;
@@ -21,6 +30,7 @@ const emptyBlock = (projectId: string): Omit<ModBlock, "id" | "created_at"> => (
   is_transparent: false,
   light_level: 0,
   texture_name: "new_block",
+  custom_texture: null,
 });
 
 export function BlocksManager({ project }: BlocksManagerProps) {
@@ -68,6 +78,7 @@ export function BlocksManager({ project }: BlocksManagerProps) {
         is_transparent: draft.is_transparent,
         light_level: draft.light_level,
         texture_name: draft.texture_name,
+        custom_texture: draft.custom_texture,
       })
       .eq("id", editing.id)
       .select()
@@ -154,8 +165,17 @@ export function BlocksManager({ project }: BlocksManagerProps) {
             >
               <div className="flex items-start justify-between gap-4">
                 <div className="flex items-center gap-4 min-w-0 flex-1">
-                  <div className="w-12 h-12 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center shrink-0">
-                    <Boxes className="w-5 h-5 text-emerald-400" />
+                  <div className="w-12 h-12 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center shrink-0 overflow-hidden">
+                    {block.custom_texture ? (
+                      <img
+                        src={block.custom_texture}
+                        alt={block.display_name}
+                        className="w-full h-full object-contain"
+                        style={{ imageRendering: "pixelated" }}
+                      />
+                    ) : (
+                      <Boxes className="w-5 h-5 text-emerald-400" />
+                    )}
                   </div>
                   <div className="min-w-0 flex-1">
                     <h3 className="font-semibold text-white truncate">{block.display_name}</h3>
@@ -175,6 +195,11 @@ export function BlocksManager({ project }: BlocksManagerProps) {
                       {block.light_level > 0 && (
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-yellow-500/15 text-yellow-400">
                           Light: {block.light_level}
+                        </span>
+                      )}
+                      {block.custom_texture && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">
+                          Custom texture
                         </span>
                       )}
                     </div>
@@ -228,9 +253,63 @@ interface BlockEditorProps {
 
 function BlockEditor({ block, projectId, modId, onSave, onClose }: BlockEditorProps) {
   const [form, setForm] = useState<BlockDraft>(block || emptyBlock(projectId));
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const update = (field: keyof BlockDraft, value: string | number | boolean) => {
+  const update = (field: keyof BlockDraft, value: string | number | boolean | null) => {
     setForm((f) => ({ ...f, [field]: value }));
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setUploadError(null);
+
+    if (file.type !== "image/png") {
+      setUploadError("Only PNG files are supported.");
+      return;
+    }
+
+    if (file.size > 512 * 1024) {
+      setUploadError("Image must be 512 KB or smaller.");
+      return;
+    }
+
+    try {
+      const dataUrl = await readFileAsDataURL(file);
+      update("custom_texture", dataUrl);
+      const baseName = file.name.replace(/\.png$/i, "").toLowerCase().replace(/[^a-z0-9_]/g, "");
+      if (baseName && (!form.texture_name || form.texture_name === form.block_id)) {
+        update("texture_name", baseName);
+      }
+    } catch {
+      setUploadError("Failed to read the file. Please try again.");
+    }
+  };
+
+  const handleRemoveTexture = () => {
+    update("custom_texture", null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      const fakeEvent = {
+        target: { files: [file] },
+      } as unknown as React.ChangeEvent<HTMLInputElement>;
+      await handleFileChange(fakeEvent);
+    }
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
   };
 
   return (
@@ -263,7 +342,68 @@ function BlockEditor({ block, projectId, modId, onSave, onClose }: BlockEditorPr
               }
             />
           </Field>
-          <Field label="Texture name">
+
+          <Field
+            label="Texture (PNG)"
+            hint="Upload a 16×16 PNG. It will be bundled into the mod automatically."
+          >
+            <div
+              onDrop={handleDrop}
+              onDragOver={handleDragOver}
+              className="rounded-lg border-2 border-dashed border-gray-700 p-4 transition-colors hover:border-gray-600"
+            >
+              {form.custom_texture ? (
+                <div className="flex items-center gap-4">
+                  <div className="w-16 h-16 rounded-lg bg-[#0d1117] border border-gray-700 flex items-center justify-center shrink-0 overflow-hidden">
+                    <img
+                      src={form.custom_texture}
+                      alt="Texture preview"
+                      className="w-full h-full object-contain"
+                      style={{ imageRendering: "pixelated" }}
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm text-gray-300">Texture uploaded</p>
+                    <p className="text-xs text-gray-500 truncate">
+                      Will be saved as textures/block/{form.texture_name || form.block_id}.png
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRemoveTexture}
+                    className="p-2 rounded-lg text-gray-400 hover:text-red-400 hover:bg-gray-800 transition-colors shrink-0"
+                    title="Remove texture"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="w-full flex flex-col items-center gap-2 py-4 text-gray-500 hover:text-gray-400 transition-colors"
+                >
+                  <div className="w-10 h-10 rounded-full bg-gray-800 flex items-center justify-center">
+                    <Upload className="w-5 h-5" />
+                  </div>
+                  <span className="text-sm">Click or drag a PNG file here</span>
+                  <span className="text-xs text-gray-600">16×16 recommended · 512 KB max</span>
+                </button>
+              )}
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+            </div>
+            {uploadError && (
+              <p className="text-xs text-red-400 mt-1.5">{uploadError}</p>
+            )}
+          </Field>
+
+          <Field label="Texture name" hint="Name of the texture file (without extension). Auto-filled from upload, but you can change it.">
             <TextInput
               value={form.texture_name}
               onChange={(e) =>

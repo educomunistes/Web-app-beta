@@ -29,6 +29,7 @@ interface ModBlock {
   is_transparent: boolean;
   light_level: number;
   texture_name: string;
+  custom_texture?: string | null;
 }
 
 interface ModRecipe {
@@ -500,8 +501,12 @@ function build1122(p: ProjectConfig, items: ModItem[], blocks: ModBlock[], recip
     files[`${resBase}/recipes/${r.recipe_id}.json`] = gen1122Recipe(p, r);
   });
 
-  files[`${resBase}/lang/en_us.lang`] = gen1122Lang(p, items, blocks, "en");
-  files[`${resBase}/lang/pt_br.lang`] = gen1122Lang(p, items, blocks, "pt");
+  const enLang = gen1122Lang(p, items, blocks, "en");
+  const ptLang = gen1122Lang(p, items, blocks, "pt");
+  files[`${resBase}/lang/en_us.lang`] = enLang;
+  files[`${resBase}/lang/pt_br.lang`] = ptLang;
+  files[`${resBase}/lang/en_US.lang`] = enLang;
+  files[`${resBase}/lang/pt_BR.lang`] = ptLang;
   files["build.gradle"] = gen1122Gradle(p);
   files["src/main/resources/mcmod.info"] = gen1122McmodInfo(p);
   files["gradle.properties"] = `org.gradle.jvmargs=-Xmx1G -Dfile.encoding=UTF-8\nmod_id=${p.mod_id}\nmod_version=${p.version}\nmc_version=1.12.2\n`;
@@ -900,6 +905,7 @@ function gen1201Blocks(p: ProjectConfig, blocks: ModBlock[]): string {
     return `    public static final RegistryObject<Block> ${b.block_id.toUpperCase()} = BLOCKS.register("${b.block_id}",
         () -> new Block(BlockBehaviour.Properties.of()
             .strength(${b.hardness}f, ${b.resistance}f)
+            .requiresCorrectToolForDrops()
             .lightLevel(s -> ${b.light_level})
             ${b.is_transparent ? ".noOcclusion()" : ""}));`;
   }).join("\n\n");
@@ -981,6 +987,13 @@ function gen1201Recipe(p: ProjectConfig, r: ModRecipe): string {
     pattern: r.pattern,
     key: keys,
     result: { item: r.output_item, count: r.output_count }
+  }, null, 2);
+}
+
+function gen1201MiningTag(p: ProjectConfig, b: ModBlock): string {
+  return JSON.stringify({
+    replace: false,
+    values: [`${p.mod_id}:${b.block_id}`]
   }, null, 2);
 }
 
@@ -1082,6 +1095,17 @@ function build1201(p: ProjectConfig, items: ModItem[], blocks: ModBlock[], recip
     files[`${resBase}/blockstates/${b.block_id}.json`] = gen1201Blockstate(p, b);
     files[`${resBase}/models/block/${b.block_id}.json`] = gen1201BlockModel(p, b);
     files[`${resBase}/models/item/${b.block_id}.json`] = gen1201BlockItemModel(p, b);
+    if (b.custom_texture) {
+      files[`${resBase}/textures/block/${b.texture_name || b.block_id}.png`] = b.custom_texture;
+    }
+
+    if (b.harvest_tool && b.harvest_tool.trim() !== "") {
+      files[`${dataBase}/tags/blocks/mineable/${b.harvest_tool}.json`] = gen1201MiningTag(p, b);
+      if (b.harvest_level >= 1 && b.harvest_level <= 3) {
+        const levelFile = b.harvest_level === 1 ? "needs_stone_tool" : b.harvest_level === 2 ? "needs_iron_tool" : "needs_diamond_tool";
+        files[`${dataBase}/tags/blocks/${levelFile}.json`] = gen1201MiningTag(p, b);
+      }
+    }
   });
 
   recipes.forEach(r => {

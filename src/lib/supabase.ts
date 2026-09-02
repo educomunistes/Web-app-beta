@@ -45,6 +45,7 @@ export interface ModBlock {
   is_transparent: boolean;
   light_level: number;
   texture_name: string;
+  custom_texture: string | null;
   created_at: string;
 }
 
